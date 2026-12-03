@@ -16,6 +16,8 @@ package segment
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -140,5 +142,153 @@ func testDataMem(t *testing.T, testCase dataTest) {
 	}
 	if !bytes.Equal(buf.Bytes(), expect) {
 		t.Errorf("expected %v, got %v", expect, buf.Bytes())
+	}
+}
+
+type errReaderAt struct{ err error }
+
+func (e errReaderAt) ReadAt([]byte, int64) (int, error) { return 0, e.err }
+
+func TestDataMemAccessors(t *testing.T) {
+	input := make([]byte, 6, 10)
+	copy(input, "simple")
+	data := NewDataBytes(input)
+
+	if got := data.Len(); got != 6 {
+		t.Errorf("Len() = %d, expected 6", got)
+	}
+	if got := data.Size(); got != 10 {
+		t.Errorf("Size() = %d, expected 10", got)
+	}
+	got, err := data.Read(1, 4)
+	if err != nil {
+		t.Fatalf("Read() error: %v", err)
+	}
+	if string(got) != "imp" {
+		t.Errorf("Read() = %q, expected %q", got, "imp")
+	}
+
+	sliced := data.Slice(2, 5)
+	if sliced.Len() != 3 {
+		t.Errorf("sliced Len() = %d, expected 3", sliced.Len())
+	}
+	got, err = sliced.Read(0, 3)
+	if err != nil {
+		t.Fatalf("sliced Read() error: %v", err)
+	}
+	if string(got) != "mpl" {
+		t.Errorf("sliced Read() = %q, expected %q", got, "mpl")
+	}
+}
+
+func TestDataReader(t *testing.T) {
+	data := NewDataBytes([]byte("simple"))
+	r := data.Reader()
+	buf := make([]byte, 4)
+
+	steps := []struct {
+		n    int
+		want string
+		err  error
+	}{
+		{n: 4, want: "simp"},
+		{n: 2, want: "le"},
+		{n: 0, err: io.EOF},
+	}
+	for i, step := range steps {
+		n, err := r.Read(buf)
+		if err != step.err {
+			t.Fatalf("step %d: err = %v, expected %v", i, err, step.err)
+		}
+		if n != step.n || string(buf[:n]) != step.want {
+			t.Fatalf("step %d: got %d %q, expected %d %q", i, n, buf[:n], step.n, step.want)
+		}
+	}
+}
+
+func TestDataReaderError(t *testing.T) {
+	wantErr := errors.New("read failed")
+	data := &Data{r: errReaderAt{err: wantErr}, sz: 4}
+
+	if _, err := data.Read(0, 2); err != wantErr {
+		t.Errorf("Data.Read() err = %v, expected %v", err, wantErr)
+	}
+	n, err := data.Reader().Read(make([]byte, 2))
+	if err != wantErr || n != 0 {
+		t.Errorf("DataReader.Read() = %d, %v, expected 0, %v", n, err, wantErr)
+	}
+	var buf bytes.Buffer
+	if _, err := data.WriteTo(&buf); err != wantErr {
+		t.Errorf("WriteTo() err = %v, expected %v", err, wantErr)
+	}
+}
+
+func TestDataFileAccessors(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "data")
+	input := []byte("hello world")
+	if err := os.WriteFile(filePath, input, 0600); err != nil {
+		t.Fatalf("error creating tmp file: %v", err)
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		t.Fatalf("error opening tmp file: %v", err)
+	}
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil {
+			t.Errorf("error closing tmp file: %v", closeErr)
+		}
+	}()
+
+	data, err := NewDataFile(f)
+	if err != nil {
+		t.Fatalf("error creating data file: %v", err)
+	}
+	if got := data.Len(); got != len(input) {
+		t.Errorf("Len() = %d, expected %d", got, len(input))
+	}
+	if got := data.Size(); got != 0 {
+		t.Errorf("Size() = %d, expected 0", got)
+	}
+	got, err := data.Read(6, 11)
+	if err != nil {
+		t.Fatalf("Read() error: %v", err)
+	}
+	if string(got) != "world" {
+		t.Errorf("Read() = %q, expected %q", got, "world")
+	}
+	if _, err := data.Read(6, 20); err != io.EOF {
+		t.Errorf("Read() past end err = %v, expected %v", err, io.EOF)
+	}
+
+	t.Run("slice", func(t *testing.T) {
+		sliced := data.Slice(2, 9)
+		if sliced.Len() != 7 {
+			t.Errorf("sliced Len() = %d, expected 7", sliced.Len())
+		}
+		var buf bytes.Buffer
+		n, err := sliced.WriteTo(&buf)
+		if err != nil {
+			t.Fatalf("sliced WriteTo() error: %v", err)
+		}
+		if n != 7 || buf.String() != "llo wor" {
+			t.Errorf("sliced WriteTo() = %d %q, expected 7 %q", n, buf.String(), "llo wor")
+		}
+	})
+}
+
+func TestNewDataFileStatError(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "closed"))
+	if err != nil {
+		t.Fatalf("error creating tmp file: %v", err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatalf("error closing tmp file: %v", err)
+	}
+	data, err := NewDataFile(f)
+	if err == nil {
+		t.Fatal("expected error for closed file")
+	}
+	if data != nil {
+		t.Errorf("expected nil data, got %v", data)
 	}
 }
