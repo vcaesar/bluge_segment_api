@@ -2,7 +2,7 @@ module github.com/vcaesar/bluge_segment_api
 
 go 1.26.0
 
-require github.com/RoaringBitmap/roaring/v2 v2.35.0
+require github.com/RoaringBitmap/roaring/v2 v2.37.0
 
 require (
 	github.com/bits-and-blooms/bitset v1.30.1 // indirect
